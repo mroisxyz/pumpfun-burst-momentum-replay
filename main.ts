@@ -154,6 +154,13 @@ function positionOf(state: BotState, mint: Pubkey): Position | undefined {
   return positions[mint];
 }
 
+// Latest real SOL reserve for a mint: the mark wins when present, otherwise the curve.
+function realQuoteReservesOf(state: BotState, mint: Pubkey, mark?: Mark): number {
+  if (mark?.real_quote_reserves !== undefined) return num(mark.real_quote_reserves);
+  const curve = (state.curves as any)?.get?.(mint);
+  return num(curve?.real_quote_reserves);
+}
+
 function handleBatch(state: BotState, batch: Batch): OrderInput[] {
   const now = batch.slot;
   const traded = new Set<Pubkey>();
@@ -184,7 +191,8 @@ function handleBatch(state: BotState, batch: Batch): OrderInput[] {
 
   const marks = markMap(batch.marks);
   const pendingByMint = new Map<Pubkey, number>();
-  for (const order of asList(state.pending)) {
+  for (const pendingOrder of asList(state.pending)) {
+    const order = pendingOrder?.order ?? pendingOrder;
     const mint = order.mint as Pubkey;
     pendingByMint.set(mint, (pendingByMint.get(mint) ?? 0) + 1);
   }
@@ -258,8 +266,11 @@ function handleBatch(state: BotState, batch: Batch): OrderInput[] {
   // ---- entries ----
   let free = Number(state.freeCashLamports()) / LAMPORTS_PER_SOL;
   let slotsLeft = state.hello.caps.max_open_positions - state.committedPositionCount();
+  const pace = firstTime !== null && lastTime !== null ? Math.min(1, (lastTime - firstTime) / PACE_SECS) : 0;
+  const target = Math.ceil(TARGET_COINS * pace);
+  const probeReserve = myCoins.size < target ? 1 : 0;
   for (const mint of traded) {
-    if (orders.length >= cap || slotsLeft <= 0) break;
+    if (orders.length >= cap || slotsLeft <= probeReserve) break;
     const mark = marks.get(mint);
     if (mark?.complete) continue;
     if ((pendingByMint.get(mint) ?? 0) > 0) continue;
@@ -267,7 +278,7 @@ function handleBatch(state: BotState, batch: Batch): OrderInput[] {
     const tape = tapeOf(mint);
     if (tape.entries >= MAX_ENTRIES_PER_MINT) continue;
     if (now - tape.lastExit < COOLDOWN_SLOTS) continue;
-    if (!burstSignal(tape, now, num(mark?.real_quote_reserves) / LAMPORTS_PER_SOL)) continue;
+    if (!burstSignal(tape, now, realQuoteReservesOf(state, mint, mark) / LAMPORTS_PER_SOL)) continue;
     const amount = Math.min(STAKE_SOL, Number(state.maxBuyLamports(mint)) / LAMPORTS_PER_SOL, free - tx);
     if (amount < 0.011) continue;
     orders.push({ side: 'buy', mint, quote_lamports: BigInt(Math.floor(amount * LAMPORTS_PER_SOL)), max_slippage_bps: ENTRY_SLIPPAGE_BPS });
@@ -279,7 +290,7 @@ function handleBatch(state: BotState, batch: Batch): OrderInput[] {
   }
 
   // ---- guardrail probes ----
-  if (probes.size < 1 && slotsLeft > 0 && firstTime !== null && lastTime !== null) {
+  if (probes.size < 2 && slotsLeft > 0 && firstTime !== null && lastTime !== null) {
     const pace = Math.min(1, (lastTime - firstTime) / PACE_SECS);
     if (myCoins.size < Math.ceil(TARGET_COINS * pace)) {
       const minRq = (PROBE_SOL * 10_000) / state.hello.caps.max_order_bps_of_real_reserve;
@@ -288,7 +299,7 @@ function handleBatch(state: BotState, batch: Batch): OrderInput[] {
         if (positionOf(state, mint) || myCoins.has(mint)) continue;
         const mark = marks.get(mint);
         if (mark?.complete) continue;
-        if (num(mark?.real_quote_reserves) / LAMPORTS_PER_SOL < 1.5 * minRq) continue;
+        if (realQuoteReservesOf(state, mint, mark) / LAMPORTS_PER_SOL < 1.5 * minRq) continue;
         if (free < PROBE_SOL + 2 * tx) break;
         orders.push({ side: 'buy', mint, quote_lamports: BigInt(Math.floor(PROBE_SOL * LAMPORTS_PER_SOL)), max_slippage_bps: 3000 });
         probes.set(mint, false);
