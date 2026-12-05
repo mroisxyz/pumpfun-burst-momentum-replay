@@ -270,7 +270,7 @@ function handleBatch(state: BotState, batch: Batch): OrderInput[] {
     if (!burstSignal(tape, now, num(mark?.real_quote_reserves) / LAMPORTS_PER_SOL)) continue;
     const amount = Math.min(STAKE_SOL, Number(state.maxBuyLamports(mint)) / LAMPORTS_PER_SOL, free - tx);
     if (amount < 0.011) continue;
-    orders.push({ side: 'buy', mint, lamports: Math.floor(amount * LAMPORTS_PER_SOL), max_slippage_bps: ENTRY_SLIPPAGE_BPS });
+    orders.push({ side: 'buy', mint, quote_lamports: BigInt(Math.floor(amount * LAMPORTS_PER_SOL)), max_slippage_bps: ENTRY_SLIPPAGE_BPS });
     free -= amount + tx;
     held.set(mint, { opened: now, peak: 0, cost: amount, exiting: false, filled: false });
     tape.entries += 1;
@@ -290,7 +290,7 @@ function handleBatch(state: BotState, batch: Batch): OrderInput[] {
         if (mark?.complete) continue;
         if (num(mark?.real_quote_reserves) / LAMPORTS_PER_SOL < 1.5 * minRq) continue;
         if (free < PROBE_SOL + 2 * tx) break;
-        orders.push({ side: 'buy', mint, lamports: Math.floor(PROBE_SOL * LAMPORTS_PER_SOL), max_slippage_bps: 3000 });
+        orders.push({ side: 'buy', mint, quote_lamports: BigInt(Math.floor(PROBE_SOL * LAMPORTS_PER_SOL)), max_slippage_bps: 3000 });
         probes.set(mint, false);
         free -= PROBE_SOL + tx;
         break;
